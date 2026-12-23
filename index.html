@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Son Perde</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700&family=Karla:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f5f2f4;--fg:#241620;--card:#fff;--line:#dccfd6;--acc:#7a1f3d;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1117;--fg:#f1e8ed;--card:#26181f;--line:#4a3340;--acc:#e8a0b4;--on:#1a1117}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Karla,sans-serif}
+header{background:repeating-linear-gradient(90deg,#5c1530 0 28px,#761d3d 28px 44px,#5c1530 44px 56px);color:#fff;padding:36px 16px 20px;border-radius:0 0 50% 50%/0 0 18px 18px}
+header div,main{max-width:640px;margin:auto}h1,h2{font-family:Fraunces,serif;margin:0}h1{font-size:2.6rem}h2{margin:28px 0 8px;font-size:1.25rem}
+main{padding:8px 16px 40px}
+input,button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:9px 12px}
+button{cursor:pointer}.main{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.row span,.row input[type=text]{flex:1;min-width:140px}#msg{min-height:1.5em;color:var(--acc);font-weight:700;margin-top:12px}
+</style></head><body>
+<header><div><h1>Son Perde</h1>Kulübünün okuduğu oyunlar, yalnızca kulübüne ait.</div></header>
+<main><div id="msg" role="status"></div><div id="app">Yükleniyor…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const URL_ = 'https://nppdiqdkxjmgpmmvqvai.supabase.co';
+const KEY = 'sb_publishable_xGfei3SaK4lJ0Jr5vwNADw_VEIcjyr1';
+
+const app = document.getElementById('app'), msg = document.getElementById('msg');
+const el = (tag, text, props = {}) => { const e = document.createElement(tag); if (text != null) e.textContent = text; Object.assign(e, props); return e; };
+const row = (...kids) => { const r = el('div', null, {className: 'row'}); r.append(...kids); return r; };
+const btn = (text, fn, main) => el('button', text, {className: main ? 'main' : '', onclick: async () => { msg.textContent = ''; try { await fn(); } catch (e) { msg.textContent = 'Olmadı: ' + e.message; } }});
+const run = async q => { const {data, error} = await q; if (error) throw error; return data; };
+let sb, me;
+
+const invite = new URLSearchParams(location.search).get('davet');
+if (invite) sessionStorage.setItem('davet', invite);
+
+async function home() {
+  const mine = await run(sb.from('members').select('club_id,role,status,clubs(name)').eq('user_id', me.id));
+  app.replaceChildren(el('h2', 'Kulüplerim'));
+  const active = mine.filter(m => m.status === 'active'), waiting = mine.length - active.length;
+  active.forEach(m => app.append(row(el('span', m.clubs.name), btn('Aç', () => club(m.club_id)))));
+  if (!active.length) app.append(el('p', 'Henüz bir kulübün yok. Yeni kulüp aç ya da adıyla arayıp katıl.'));
+  if (waiting) app.append(el('p', waiting + ' katılma isteğin onay bekliyor.'));
+
+  const name = el('input', null, {type: 'text', placeholder: 'Kulübün adı', maxLength: 60});
+  app.append(el('h2', 'Kulüp aç'), row(name, btn('Kulübü aç', async () => {
+    await club(await run(sb.rpc('create_club', {club_name: name.value})));
+  }, true)));
+
+  const q = el('input', null, {type: 'text', placeholder: 'En az 2 harf yaz'}), found = el('div');
+  app.append(el('h2', 'Kulübe katıl'), row(q, btn('Ara', async () => {
+    const list = await run(sb.rpc('search_clubs', {q: q.value}));
+    found.replaceChildren(...list.map(c => row(el('span', c.name), btn('İstek gönder', async () => {
+      await run(sb.rpc('request_join', {c: c.id}));
+      await home(); msg.textContent = 'İsteğin gönderildi.';
+    }))));
+    if (!list.length) found.textContent = 'Bu adla kulüp bulunamadı.';
+  })), found, row(el('span', me.email), btn('Çıkış yap', async () => { await sb.auth.signOut(); location.reload(); })));
+}
+
+async function club(id) {
+  const c = await run(sb.from('clubs').select('name,searchable').eq('id', id).single());
+  const members = await run(sb.from('members').select('user_id,role,status,profiles(name)').eq('club_id', id));
+  const role = members.find(m => m.user_id === me.id).role;
+  const boss = role === 'owner', staff = boss || role === 'admin';
+  const call = async (fn, args) => { await run(sb.rpc(fn, {c: id, ...args})); await club(id); };
+  app.replaceChildren(row(btn('Kulüplerime dön', home)), el('h2', c.name));
+
+  if (staff) {
+    const {code} = await run(sb.from('invites').select('code').eq('club_id', id).single());
+    app.append(row(el('span', 'Bağlantıyı alan doğrudan üye olur.'), btn('Davet bağlantısını kopyala', async () => {
+      await navigator.clipboard.writeText(location.origin + location.pathname + '?davet=' + code);
+      msg.textContent = 'Bağlantı kopyalandı.';
+    }, true)));
+  }
+  if (boss) app.append(row(el('span', c.searchable ? 'Kulüp aramada görünüyor.' : 'Kulüp aramaya kapalı.'), btn(c.searchable ? 'Aramaya kapat' : 'Aramaya aç', async () => {
+    await run(sb.from('clubs').update({searchable: !c.searchable}).eq('id', id)); await club(id);
+  })));
+
+  app.append(el('h2', 'Üyeler'));
+  const labels = {owner: 'kurucu', admin: 'yönetici', member: 'üye'};
+  for (const m of members) {
+    const who = m.profiles?.name || 'İsimsiz';
+    const r = row(el('span', who + (m.status === 'pending' ? ' (katılmak istiyor)' : ', ' + labels[m.role])));
+    if (m.status === 'pending') r.append(btn('Onayla', () => call('approve_member', {u: m.user_id}), true));
+    if (boss && m.status === 'active' && m.role !== 'owner') {
+      const up = m.role === 'member';
+      r.append(btn(up ? 'Yönetici yap' : 'Yöneticiliği al', () => call('set_role', {u: m.user_id, new_role: up ? 'admin' : 'member'})));
+    }
+    if (m.user_id !== me.id && m.role !== 'owner' && (boss || (role === 'admin' && m.role === 'member'))) {
+      const out = btn(m.status === 'pending' ? 'Reddet' : 'Çıkar', () => {
+        if (confirm(who + ' çıkarılsın mı?')) return call('remove_member', {u: m.user_id});
+      });
+      r.append(out);
+    }
+    app.append(r);
+  }
+  if (!boss) app.append(row(btn('Kulüpten ayrıl', async () => {
+    if (!confirm('Kulüpten ayrılmak istiyor musun?')) return;
+    await run(sb.rpc('remove_member', {c: id, u: me.id})); await home();
+  })));
+}
+
+async function start() {
+  if (!KEY.startsWith('sb_') && !KEY.startsWith('ey')) { app.textContent = 'index.html içine publishable anahtarını yapıştır.'; return; }
+  sb = window.supabase.createClient(URL_, KEY);
+  const {data: {session}} = await sb.auth.getSession();
+  if (!session) {
+    app.replaceChildren(el('p', 'Kulübünü açmak ya da bir kulübe katılmak için giriş yap.'), btn('Google ile giriş yap', () =>
+      run(sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: location.origin + location.pathname}})), true));
+    return;
+  }
+  me = session.user;
+  const code = sessionStorage.getItem('davet');
+  if (code) {
+    sessionStorage.removeItem('davet');
+    history.replaceState(null, '', location.pathname);
+    try { await club(await run(sb.rpc('join_with_code', {invite: code}))); return; }
+    catch (e) { msg.textContent = 'Davet bağlantısı geçersiz.'; }
+  }
+  await home();
+}
+start().catch(e => { app.textContent = 'Bir sorun çıktı: ' + e.message; });
+</script></body></html>
