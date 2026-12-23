@@ -34,7 +34,7 @@ if (invite) sessionStorage.setItem('davet', invite);
 
 async function home() {
   const mine = await run(sb.from('members').select('club_id,role,status,clubs(name)').eq('user_id', me.id));
-  app.replaceChildren(el('h2', 'Kulüplerim'));
+  app.replaceChildren(row(btn('Oyun arşivi', archive, true)), el('h2', 'Kulüplerim'));
   const active = mine.filter(m => m.status === 'active'), waiting = mine.length - active.length;
   active.forEach(m => app.append(row(el('span', m.clubs.name), btn('Aç', () => club(m.club_id)))));
   if (!active.length) app.append(el('p', 'Henüz bir kulübün yok. Yeni kulüp aç ya da adıyla arayıp katıl.'));
@@ -99,15 +99,60 @@ async function club(id) {
   })));
 }
 
+async function archive() {
+  const plays = await run(sb.from('plays').select('*').order('author').order('title'));
+  const admin = me ? await run(sb.rpc('is_admin')) : false;
+  const q = el('input', null, {type: 'text', placeholder: 'Oyun veya yazar ara'});
+  const min = el('input', null, {type: 'number', min: 1, placeholder: 'En az kişi'});
+  const max = el('input', null, {type: 'number', min: 1, placeholder: 'En çok kişi'});
+  const list = el('div');
+  const draw = () => {
+    const t = q.value.toLocaleLowerCase('tr');
+    const found = plays.filter(p => (p.title + ' ' + p.author).toLocaleLowerCase('tr').includes(t)
+      && (!min.value || p.cast_size >= +min.value) && (!max.value || (p.cast_size && p.cast_size <= +max.value)));
+    list.replaceChildren(el('p', found.length ? found.length + ' oyun' : plays.length ? 'Bu aramaya uyan oyun yok.' : 'Arşiv henüz boş.'),
+      ...found.map(p => row(el('span', [p.title, p.author, p.cast_size && p.cast_size + ' kişi'].filter(Boolean).join(', ')), btn('Aç', () => play(p, admin)))));
+  };
+  [q, min, max].forEach(i => i.oninput = draw);
+  app.replaceChildren(row(btn(me ? 'Kulüplerime dön' : 'Giriş ekranına dön', me ? home : welcome)), el('h2', 'Oyun arşivi'), row(q, min, max));
+  if (admin) app.append(row(btn('Oyun ekle', () => form({}), true)));
+  app.append(list); draw();
+}
+
+function play(p, admin) {
+  app.replaceChildren(row(btn('Arşive dön', archive)), el('h2', p.title),
+    el('p', [p.author, p.cast_size && p.cast_size + ' kişi'].filter(Boolean).join(', ')),
+    el('p', p.summary, {style: 'white-space:pre-wrap'}));
+  if (admin) app.append(row(btn('Düzenle', () => form(p)), btn('Sil', async () => {
+    if (!confirm(p.title + ' silinsin mi?')) return;
+    await run(sb.from('plays').delete().eq('id', p.id)); await archive();
+  })));
+}
+
+function form(p) {
+  const title = el('input', null, {type: 'text', value: p.title || '', placeholder: 'Oyunun adı'});
+  const author = el('input', null, {type: 'text', value: p.author || '', placeholder: 'Yazar'});
+  const size = el('input', null, {type: 'number', min: 1, value: p.cast_size || '', placeholder: 'Kişi sayısı'});
+  const summary = el('textarea', null, {value: p.summary || '', placeholder: 'Özet', rows: 6, style: 'width:100%;font:inherit;padding:9px 12px'});
+  app.replaceChildren(row(btn('Vazgeç', archive)), el('h2', p.id ? 'Oyunu düzenle' : 'Oyun ekle'),
+    row(title), row(author), row(size), row(summary), row(btn('Kaydet', async () => {
+      if (!title.value.trim()) { msg.textContent = 'Oyunun adını yaz.'; return; }
+      const data = {title: title.value.trim(), author: author.value.trim(), cast_size: +size.value || null, summary: summary.value.trim()};
+      await run(p.id ? sb.from('plays').update(data).eq('id', p.id) : sb.from('plays').insert(data));
+      await archive(); msg.textContent = 'Kaydedildi.';
+    }, true)));
+}
+
+function welcome() {
+  app.replaceChildren(el('p', 'Kulübünü açmak ya da bir kulübe katılmak için giriş yap.'), row(btn('Google ile giriş yap', () =>
+    run(sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: location.origin + location.pathname}})), true)));
+}
+
 async function start() {
   if (!KEY.startsWith('sb_') && !KEY.startsWith('ey')) { app.textContent = 'index.html içine publishable anahtarını yapıştır.'; return; }
   sb = window.supabase.createClient(URL_, KEY);
   const {data: {session}} = await sb.auth.getSession();
-  if (!session) {
-    app.replaceChildren(el('p', 'Kulübünü açmak ya da bir kulübe katılmak için giriş yap.'), btn('Google ile giriş yap', () =>
-      run(sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: location.origin + location.pathname}})), true));
-    return;
-  }
+  if (!session) { welcome(); return; }
   me = session.user;
   const code = sessionStorage.getItem('davet');
   if (code) {
@@ -120,3 +165,4 @@ async function start() {
 }
 start().catch(e => { app.textContent = 'Bir sorun çıktı: ' + e.message; });
 </script></body></html>
+
