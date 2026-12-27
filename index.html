@@ -30,6 +30,9 @@ button{cursor:pointer}button:hover{border-color:var(--gold)}:focus-visible{outli
 .cover small{text-transform:uppercase;color:var(--soft)}
 .meta{margin-top:10px;line-height:1.4}.meta b{display:block;font:700 1.1rem "Playfair Display",serif}.meta span{color:var(--soft)}
 #msg{min-height:1.6em;color:var(--gold);font-weight:700}
+html{background:var(--bg)}body{min-height:100vh}
+select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:10px 16px;max-width:100%}
+textarea{display:block;width:100%;max-width:640px}.pre{white-space:pre-wrap;max-width:640px}
 </style></head><body>
 <div id="top"><div class="brand">Son Perde</div><nav id="nav"></nav></div>
 <header><div class="eyebrow">OYUN KULÜBÜ</div><h1>Son Perde</h1><div>Kulübünün okuduğu oyunlar, notları ve puanları.</div></header>
@@ -91,6 +94,8 @@ async function club(id) {
   if (boss) app.append(row(el('span', c.searchable ? 'Kulüp aramada görünüyor.' : 'Kulüp aramaya kapalı.'), btn(c.searchable ? 'Aramaya kapat' : 'Aramaya aç', async () => {
     await run(sb.from('clubs').update({searchable: !c.searchable}).eq('id', id)); await club(id);
   })));
+
+  await reads(id);
 
   app.append(el('h2', 'Üyeler'));
   const labels = {owner: 'kurucu', admin: 'yönetici', member: 'üye'};
@@ -171,6 +176,84 @@ function welcome() {
     run(sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: location.origin + location.pathname}})), true)));
 }
 
+const avg = list => list.length ? (list.reduce((t, r) => t + r.score, 0) / list.length).toFixed(1) : null;
+
+async function reads(id) {
+  const mine = await run(sb.from('club_plays').select('play_id,plays(title,author)').eq('club_id', id));
+  const scores = await run(sb.from('ratings').select('play_id,score').eq('club_id', id));
+  const all = await run(sb.from('plays').select('id,title').order('title'));
+  app.append(el('h2', 'Okuduklarımız'));
+  const pick = el('select');
+  pick.append(el('option', 'Arşivden oyun seç', {value: ''}),
+    ...all.filter(p => !mine.some(m => m.play_id === p.id)).map(p => el('option', p.title, {value: p.id})));
+  app.append(row(pick, btn('Listeye ekle', async () => {
+    if (!pick.value) return;
+    await run(sb.from('club_plays').insert({club_id: id, play_id: pick.value})); await club(id);
+  }, true)));
+  const grid = el('div', null, {className: 'grid'});
+  for (const m of mine) {
+    const box = el('div'), cover = btn(null, () => clubPlay(id, m.play_id)), inner = el('div'), meta = el('div', null, {className: 'meta'});
+    const a = avg(scores.filter(r => r.play_id === m.play_id));
+    cover.className = 'cover';
+    inner.append(el('strong', m.plays.title), el('small', m.plays.author)); cover.append(inner);
+    meta.append(el('b', m.plays.title), el('span', a ? 'Kulüp puanı: ' + a : 'Henüz puan yok'));
+    box.append(cover, meta); grid.append(box);
+  }
+  if (!mine.length) grid.append(el('p', 'Henüz oyun eklenmedi.'));
+  app.append(grid);
+}
+
+async function clubPlay(c, p) {
+  const where = q => q.eq('club_id', c).eq('play_id', p);
+  const item = await run(where(sb.from('club_plays').select('note,prev_note,edited_at,profiles!edited_by(name),plays(title,author,cast_size,summary)')).single());
+  const scores = await run(where(sb.from('ratings').select('user_id,score')));
+  const comments = await run(where(sb.from('comments').select('id,user_id,body,profiles(name)')).order('created_at'));
+  const {role} = await run(sb.from('members').select('role').eq('club_id', c).eq('user_id', me.id).single());
+  const staff = role !== 'member', play = item.plays, again = () => clubPlay(c, p);
+  const update = data => run(where(sb.from('club_plays').update(data)));
+  app.replaceChildren(row(btn('Kulübe dön', () => club(c))), el('h2', play.title),
+    el('p', [play.author, play.cast_size && play.cast_size + ' kişilik'].filter(Boolean).join(', ')),
+    el('p', play.summary, {className: 'pre'}));
+
+  const score = el('select');
+  score.append(el('option', 'Puanın', {value: ''}), ...Array.from({length: 10}, (_, i) => el('option', String(i + 1), {value: i + 1})));
+  score.value = scores.find(r => r.user_id === me.id)?.score || '';
+  score.onchange = async () => {
+    if (!score.value) return;
+    try { await run(sb.from('ratings').upsert({club_id: c, play_id: p, user_id: me.id, score: +score.value})); await again(); }
+    catch (e) { msg.textContent = 'Puan kaydedilemedi: ' + e.message; }
+  };
+  app.append(row(el('span', scores.length ? 'Kulüp puanı: ' + avg(scores) + ' / 10 (' + scores.length + ' oy)' : 'Henüz puan yok'), score));
+
+  const note = el('textarea', null, {value: item.note, rows: 6, placeholder: 'Kulübün ortak yorumu', maxLength: 5000});
+  app.append(el('h2', 'Kulüp yorumu'), note);
+  if (item.edited_at) app.append(el('p', 'Son düzenleyen: ' + (item.profiles?.name || 'eski üye') + ', ' + new Date(item.edited_at).toLocaleString('tr')));
+  const tools = row(btn('Yorumu kaydet', async () => { await update({note: note.value}); await again(); msg.textContent = 'Kaydedildi.'; }, true));
+  if (item.prev_note) tools.append(btn('Önceki hâline döndür', async () => {
+    if (!confirm('Ortak yorum önceki hâline dönsün mü?')) return;
+    await update({note: item.prev_note}); await again();
+  }));
+  app.append(tools, el('h2', 'Kişisel yorumlar'));
+  for (const m of comments) {
+    const box = el('div', null, {className: 'card'});
+    box.append(el('b', m.profiles?.name || 'Eski üye'), el('div', m.body, {className: 'pre'}));
+    if (m.user_id === me.id || staff) box.append(btn('Sil', async () => {
+      if (!confirm('Yorum silinsin mi?')) return;
+      await run(sb.from('comments').delete().eq('id', m.id)); await again();
+    }));
+    app.append(row(box));
+  }
+  const mine = el('textarea', null, {rows: 3, placeholder: 'Sen ne düşünüyorsun?', maxLength: 2000});
+  app.append(mine, row(btn('Yorum yap', async () => {
+    if (!mine.value.trim()) return;
+    await run(sb.from('comments').insert({club_id: c, play_id: p, body: mine.value.trim()})); await again();
+  }, true)));
+  if (staff) app.append(row(btn('Listeden çıkar', async () => {
+    if (!confirm('Bu oyunun kulüpteki yorumları ve puanları da silinecek. Emin misin?')) return;
+    await run(where(sb.from('club_plays').delete())); await club(c);
+  })));
+}
+
 async function start() {
   if (!KEY.startsWith('sb_') && !KEY.startsWith('ey')) { app.textContent = 'index.html içine publishable anahtarını yapıştır.'; return; }
   sb = window.supabase.createClient(URL_, KEY);
@@ -190,5 +273,4 @@ async function start() {
 }
 start().catch(e => { app.textContent = 'Bir sorun çıktı: ' + e.message; });
 </script></body></html>
-
 
