@@ -122,7 +122,7 @@ async function club(id) {
 }
 
 async function archive() {
-  const plays = await run(sb.from('plays').select('*').order('author').order('title'));
+  const plays = await run(sb.from('plays').select('*').is('club_id', null).order('author').order('title'));
   const admin = me ? await run(sb.rpc('is_admin')) : false;
   const q = el('input', null, {type: 'text', placeholder: 'Oyun veya yazar ara'});
   const min = el('input', null, {type: 'number', min: 1, placeholder: 'En az kişi'});
@@ -151,6 +151,7 @@ function play(p, admin) {
   app.replaceChildren(row(btn('Arşive dön', archive)), el('h2', p.title),
     el('p', [p.author, p.cast_size && p.cast_size + ' kişi'].filter(Boolean).join(', ')),
     el('p', p.summary, {style: 'white-space:pre-wrap'}));
+  lists(p.id);
   if (admin) app.append(row(btn('Düzenle', () => form(p)), btn('Sil', async () => {
     if (!confirm(p.title + ' silinsin mi?')) return;
     await run(sb.from('plays').delete().eq('id', p.id)); await archive();
@@ -176,12 +177,12 @@ function welcome() {
     run(sb.auth.signInWithOAuth({provider: 'google', options: {redirectTo: location.origin + location.pathname}})), true)));
 }
 
-const avg = list => list.length ? (list.reduce((t, r) => t + r.score, 0) / list.length).toFixed(1) : null;
+const avg = list => list.length ? (list.reduce((t, r) => t + Number(r.score), 0) / list.length).toFixed(1).replace('.', ',') : null;
 
 async function reads(id) {
   const mine = await run(sb.from('club_plays').select('play_id,plays(title,author)').eq('club_id', id));
   const scores = await run(sb.from('ratings').select('play_id,score').eq('club_id', id));
-  const all = await run(sb.from('plays').select('id,title').order('title'));
+  const all = await run(sb.from('plays').select('id,title').or('club_id.is.null,club_id.eq.' + id).order('title'));
   app.append(el('h2', 'Okuduklarımız'));
   const pick = el('select');
   pick.append(el('option', 'Arşivden oyun seç', {value: ''}),
@@ -190,6 +191,13 @@ async function reads(id) {
     if (!pick.value) return;
     await run(sb.from('club_plays').insert({club_id: id, play_id: pick.value})); await club(id);
   }, true)));
+  const title = el('input', null, {type: 'text', placeholder: 'Arşivde yoksa: oyunun adı'}), author = el('input', null, {type: 'text', placeholder: 'Yazar'});
+  const size = el('input', null, {type: 'number', min: 1, placeholder: 'Kişi sayısı'});
+  app.append(row(title, author, size, btn('Kulübe özel ekle', async () => {
+    if (!title.value.trim()) return;
+    const made = await run(sb.from('plays').insert({club_id: id, title: title.value.trim(), author: author.value.trim(), cast_size: +size.value || null}).select('id').single());
+    await run(sb.from('club_plays').insert({club_id: id, play_id: made.id})); await club(id);
+  })));
   const grid = el('div', null, {className: 'grid'});
   for (const m of mine) {
     const box = el('div'), cover = btn(null, () => clubPlay(id, m.play_id)), inner = el('div'), meta = el('div', null, {className: 'meta'});
@@ -214,9 +222,10 @@ async function clubPlay(c, p) {
   app.replaceChildren(row(btn('Kulübe dön', () => club(c))), el('h2', play.title),
     el('p', [play.author, play.cast_size && play.cast_size + ' kişilik'].filter(Boolean).join(', ')),
     el('p', play.summary, {className: 'pre'}));
+  await lists(p);
 
   const score = el('select');
-  score.append(el('option', 'Puanın', {value: ''}), ...Array.from({length: 10}, (_, i) => el('option', String(i + 1), {value: i + 1})));
+  score.append(el('option', 'Puanın', {value: ''}), ...Array.from({length: 19}, (_, i) => 1 + i / 2).map(v => el('option', v.toLocaleString('tr'), {value: v})));
   score.value = scores.find(r => r.user_id === me.id)?.score || '';
   score.onchange = async () => {
     if (!score.value) return;
@@ -254,13 +263,58 @@ async function clubPlay(c, p) {
   })));
 }
 
+const kinds = [['fav', 'Favori'], ['read', 'Okudum'], ['want', 'Okuyacağım']];
+
+async function lists(playId) {
+  const holder = row();
+  app.append(holder);
+  const draw = async () => {
+    const have = await run(sb.from('user_lists').select('kind').eq('play_id', playId).eq('user_id', me.id));
+    holder.replaceChildren(...kinds.map(([kind, label]) => {
+      const on = have.some(h => h.kind === kind);
+      return btn((on ? '✓ ' : '') + label, async () => {
+        await run(on ? sb.from('user_lists').delete().match({user_id: me.id, play_id: playId, kind})
+          : sb.from('user_lists').insert({play_id: playId, kind}));
+        await draw();
+      }, on);
+    }));
+  };
+  await draw();
+}
+
+async function profile() {
+  const saved = await run(sb.from('user_lists').select('kind,plays(*)'));
+  const wanted = await run(sb.from('requests').select('id,title,author').order('created_at'));
+  const admin = await run(sb.rpc('is_admin'));
+  app.replaceChildren(el('h2', 'Profilim'), el('p', me.email));
+  for (const [kind, label] of kinds) {
+    const items = saved.filter(x => x.kind === kind && x.plays);
+    app.append(el('h2', label === 'Favori' ? 'Favorilerim' : label === 'Okudum' ? 'Okuduklarım' : 'Okuyacaklarım'),
+      ...items.map(x => row(el('span', x.plays.title), btn('Aç', () => play(x.plays, admin && !x.plays.club_id)))));
+    if (!items.length) app.append(el('p', 'Henüz yok.'));
+  }
+  app.append(el('h2', admin ? 'Gelen oyun istekleri' : 'Eksik oyun iste'));
+  if (!admin) {
+    const title = el('input', null, {type: 'text', placeholder: 'Oyunun adı', maxLength: 200}), author = el('input', null, {type: 'text', placeholder: 'Yazar', maxLength: 200});
+    app.append(row(title, author, btn('İstek gönder', async () => {
+      if (!title.value.trim()) return;
+      await run(sb.from('requests').insert({title: title.value.trim(), author: author.value.trim()}));
+      await profile(); msg.textContent = 'İsteğin gönderildi.';
+    }, true)));
+  }
+  app.append(...wanted.map(w => row(el('span', [w.title, w.author].filter(Boolean).join(', ')), btn(admin ? 'Tamamlandı' : 'Geri çek', async () => {
+    await run(sb.from('requests').delete().eq('id', w.id)); await profile();
+  }))));
+  if (!wanted.length) app.append(el('p', 'Bekleyen istek yok.'));
+}
+
 async function start() {
   if (!KEY.startsWith('sb_') && !KEY.startsWith('ey')) { app.textContent = 'index.html içine publishable anahtarını yapıştır.'; return; }
   sb = window.supabase.createClient(URL_, KEY);
   const {data: {session}} = await sb.auth.getSession();
   if (!session) { welcome(); return; }
   me = session.user;
-  document.getElementById('nav').replaceChildren(btn('Oyunlar', archive), btn('Kulüplerim', home),
+  document.getElementById('nav').replaceChildren(btn('Oyunlar', archive), btn('Kulüplerim', home), btn('Profilim', profile),
     btn('Çıkış', async () => { await sb.auth.signOut(); location.reload(); }));
   const code = sessionStorage.getItem('davet');
   if (code) {
